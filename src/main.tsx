@@ -36,6 +36,17 @@ function isKnownPath(pathname: string) {
   return Object.values(pagePaths).includes(pathname)
 }
 
+async function describeEdgeFunctionError(error: unknown) {
+  if (!(error instanceof Error)) return 'Please try again.'
+  const context = (error as Error & { context?: unknown }).context
+  if (context instanceof Response) {
+    const payload = await context.clone().json().catch(() => null) as { error?: unknown; message?: unknown } | null
+    if (typeof payload?.error === 'string') return payload.error
+    if (typeof payload?.message === 'string') return payload.message
+  }
+  return error.message
+}
+
 function SeoMetadata({ page }: { page: Page }) {
   useEffect(() => {
     const isPublicPage = page === 'welcome'
@@ -318,7 +329,7 @@ function Dashboard({ onPage }: { onPage: (p: Page) => void }) {
   </div></Shell>
 }
 
-function PayPalCheckoutButton({ creditPackage, onComplete }: { creditPackage: CreditPackage; onComplete: () => void }) {
+function PayPalCheckoutButton({ creditPackage, onComplete, onClose }: { creditPackage: CreditPackage; onComplete: () => void; onClose: () => void }) {
   const container = useRef<HTMLDivElement>(null)
   const orderInProgress = useRef(false)
   const [message, setMessage] = useState<string | null>(null)
@@ -367,7 +378,7 @@ function PayPalCheckoutButton({ creditPackage, onComplete }: { creditPackage: Cr
     void render()
     return () => { active = false; buttons?.close?.(); if (container.current) container.current.replaceChildren() }
   }, [creditPackage.id, creditPackage.currency, onComplete])
-  return <div className="paypal-checkout" aria-busy={!ready && !message}><div ref={container} />{message ? <small role="status">{message}</small> : !ready && <small role="status">Preparing secure checkout…</small>}</div>
+  return <div className="paypal-checkout" aria-busy={!ready && !message}><div ref={container} />{message ? <small role="status">{message}</small> : !ready && <small role="status">Preparing secure checkout…</small>}<button type="button" className="paypal-close" onClick={onClose}>Choose a different pack</button></div>
 }
 
 function ProjectCard({ project }: { project: ProjectCardData }) { return <article className="project-card"><div className={`project-thumb ${project.color}`}>{project.assetUrl && <img src={project.assetUrl} alt="" />}<span className="duration">{project.type}</span></div><div className="project-info"><div><strong>{project.name}</strong><small>{project.type}</small></div></div><div className="project-meta"><span>{project.date}</span><b className={project.status === 'Ready' ? 'ready' : ''}>{project.status}</b></div></article> }
@@ -431,7 +442,7 @@ function Generator({ onPage }: { onPage: (p: Page) => void }) {
       await studio?.refresh()
       setFeedback({ type: 'success', title: 'Your video job is queued', detail: 'CEZIK is processing your request. Its live status will appear in My Creations.' })
     } catch (error) {
-      setFeedback({ type: 'error', title: 'Your generation could not start', detail: error instanceof Error ? error.message : 'Please try again.' })
+      setFeedback({ type: 'error', title: 'Your generation could not start', detail: await describeEdgeFunctionError(error) })
     } finally {
       setSubmitting(false)
     }
@@ -516,7 +527,8 @@ function ImageGenerator({ onPage }: { onPage: (p: Page) => void }) {
       await studio?.refresh()
       setFeedback({ type: 'success', title: 'Your image is ready', detail: data?.creation?.watermark_required ? 'Your free generation has a transparent CEZIK watermark. Buy credits or upgrade for clean outputs.' : 'It is saved privately to My Creations and your credit balance has been updated.' })
     } catch (error) {
-      setFeedback({ type: 'error', title: 'Your image could not be generated', detail: error instanceof Error ? error.message : 'Please try again. Any failed generation is refunded automatically.' })
+      const detail = await describeEdgeFunctionError(error)
+      setFeedback({ type: 'error', title: 'Your image could not be generated', detail: `${detail} Any failed generation is refunded automatically.` })
     } finally {
       setSubmitting(false)
     }
@@ -670,6 +682,42 @@ function Billing({ onPage }: { onPage: (p: Page) => void }) {
   const subscription = studio?.data?.subscription ?? null
   const [premiumMessage, setPremiumMessage] = useState<string | null>(null)
   const [startingPremium, setStartingPremium] = useState(false)
+  const [selectedPackageId, setSelectedPackageId] = useState<string | null>(null)
+  const premiumReturnHandled = useRef(false)
+  const refresh = studio?.refresh
+  const refreshBilling = useCallback(() => void refresh?.(), [refresh])
+  useEffect(() => {
+    const result = new URLSearchParams(window.location.search).get('subscription')
+    if (!result || premiumReturnHandled.current) return
+    premiumReturnHandled.current = true
+    window.history.replaceState({}, '', window.location.pathname)
+    if (result === 'cancelled') {
+      setPremiumMessage('Premium checkout was cancelled. No payment or credits were added.')
+      return
+    }
+    if (result !== 'approved' || !supabase) return
+    const client = supabase
+    let active = true
+    const reconcile = async () => {
+      setPremiumMessage('Confirming your Premium subscription…')
+      for (let attempt = 0; attempt < 5; attempt += 1) {
+        const { data, error } = await client.functions.invoke('sync-paypal-premium-subscription', { method: 'POST' })
+        if (error || data?.error) {
+          if (active) setPremiumMessage(data?.error ?? 'We could not confirm Premium yet. Please refresh in a moment.')
+          return
+        }
+        await refresh?.()
+        if (data?.status === 'active') {
+          if (active) setPremiumMessage('Premium is active and your included credits have been added.')
+          return
+        }
+        if (attempt < 4) await new Promise((resolve) => window.setTimeout(resolve, 2000))
+      }
+      if (active) setPremiumMessage('PayPal approved your subscription. It is still activating; refresh this page shortly.')
+    }
+    void reconcile()
+    return () => { active = false }
+  }, [refresh])
   const startPremium = async () => {
     if (!supabase) return
     setStartingPremium(true); setPremiumMessage(null)
@@ -685,8 +733,8 @@ function Billing({ onPage }: { onPage: (p: Page) => void }) {
   const premiumActive = subscription?.status === 'active'
   return <Shell page="billing" onPage={onPage} title="Billing & credits"><div className="content billing-page">
     <section className="page-head"><div><span className="overline">CEZIK CREDITS</span><h1>Billing & credits</h1><p>Use free credits with watermarked exports, buy clean-output credits when needed, or unlock Premium.</p></div><div className="balance-panel"><span>Available now</span><strong>{studio?.loading ? '…' : studio?.data?.balance.toLocaleString() ?? '—'}</strong><small>credits</small></div></section>
-    {studio?.error ? <div className="data-state error"><X size={18} /><div><strong>Billing data is unavailable</strong><p>{studio.error}</p></div><Button variant="ghost" onClick={() => void studio?.refresh()}>Try again</Button></div> : <><section className="premium-card"><div><span className="overline">CEZIK PREMIUM</span><h2>{premiumActive ? 'Premium is active' : 'Make every export clean.'}</h2><p>{premiumActive ? `${subscription?.subscription_plans?.included_credits.toLocaleString() ?? 'Included'} credits renew each month. Your paid-generation and Premium exports are watermark-free.` : 'All tools, priority processing, 1,000 included credits every month, and clean exports. Extra credit packs are also clean.'}</p>{subscription?.current_period_end && <small>Current period ends {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(subscription.current_period_end))}.</small>}</div>{premiumActive ? <span className="premium-status"><ShieldCheck size={17} /> Active</span> : <Button onClick={() => void startPremium()} disabled={startingPremium || subscription?.status === 'approval_pending'}>{startingPremium ? 'Opening PayPal…' : subscription?.status === 'approval_pending' ? 'Awaiting approval' : 'Get Premium'} <ArrowRight size={15} /></Button>}</section>{premiumMessage && <div className="data-state error"><X size={18} /><div><strong>Premium checkout</strong><p>{premiumMessage}</p></div></div>}
-    <section className="billing-section"><div className="section-heading"><div><h2>Add clean-output credits</h2><p>Credit packs do not expire under this policy and remove the watermark only from generations they fund.</p></div></div><div className="package-grid">{studio?.loading ? <div className="package-loading">Loading available credit packages…</div> : packages.length ? packages.map((creditPackage) => <article className="package-card" key={creditPackage.id}><span>{creditPackage.name}</span><strong>{creditPackage.credits.toLocaleString()} <i>credits</i></strong><p>{creditPackage.description}</p><b>{new Intl.NumberFormat(undefined, { style: 'currency', currency: creditPackage.currency }).format(Number(creditPackage.price))}</b><PayPalCheckoutButton creditPackage={creditPackage} onComplete={() => void studio?.refresh()} /></article>) : <div className="package-loading">No credit packages are available right now.</div>}</div></section>
+    {studio?.error ? <div className="data-state error"><X size={18} /><div><strong>Billing data is unavailable</strong><p>{studio.error}</p></div><Button variant="ghost" onClick={refreshBilling}>Try again</Button></div> : <><section className="premium-card"><div><span className="overline">CEZIK PREMIUM</span><h2>{premiumActive ? 'Premium is active' : 'Make every export clean.'}</h2><p>{premiumActive ? `${subscription?.subscription_plans?.included_credits.toLocaleString() ?? 'Included'} credits renew each month. Your paid-generation and Premium exports are watermark-free.` : 'All tools, priority processing, 1,000 included credits every month, and clean exports. Extra credit packs are also clean.'}</p>{subscription?.current_period_end && <small>Current period ends {new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(subscription.current_period_end))}.</small>}</div>{premiumActive ? <span className="premium-status"><ShieldCheck size={17} /> Active</span> : <Button onClick={() => void startPremium()} disabled={startingPremium || subscription?.status === 'approval_pending'}>{startingPremium ? 'Opening PayPal…' : subscription?.status === 'approval_pending' ? 'Awaiting approval' : 'Get Premium'} <ArrowRight size={15} /></Button>}</section>{premiumMessage && <div className="data-state"><CheckCircle2 size={18} /><div><strong>Premium checkout</strong><p>{premiumMessage}</p></div></div>}
+    <section className="billing-section"><div className="section-heading"><div><h2>Add clean-output credits</h2><p>Credit packs do not expire under this policy and remove the watermark only from generations they fund.</p></div></div><div className="package-grid">{studio?.loading ? <div className="package-loading">Loading available credit packages…</div> : packages.length ? packages.map((creditPackage) => <article className="package-card" key={creditPackage.id}><span>{creditPackage.name}</span><strong>{creditPackage.credits.toLocaleString()} <i>credits</i></strong><p>{creditPackage.description}</p><b>{new Intl.NumberFormat(undefined, { style: 'currency', currency: creditPackage.currency }).format(Number(creditPackage.price))}</b>{selectedPackageId === creditPackage.id ? <PayPalCheckoutButton creditPackage={creditPackage} onComplete={refreshBilling} onClose={() => setSelectedPackageId(null)} /> : <Button className="package-checkout-button" onClick={() => setSelectedPackageId(creditPackage.id)}>Choose this pack <ArrowRight size={15} /></Button>}</article>) : <div className="package-loading">No credit packages are available right now.</div>}</div></section>
     <section className="billing-history"><div><h2>Recent credit activity</h2><p>Only successful, server-recorded ledger entries appear here.</p></div>{transactions.length ? <div className="activity-list">{transactions.map((transaction) => <div key={transaction.id}><div><strong>{transaction.description}</strong><small>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(transaction.created_at))}</small></div><span className={transaction.amount > 0 ? 'positive' : ''}>{transaction.amount > 0 ? '+' : ''}{transaction.amount.toLocaleString()} credits</span></div>)}</div> : <div className="data-state"><History size={18} /><div><strong>No credit activity yet</strong><p>Your purchases and generation usage will appear after they are processed.</p></div></div>}</section>
     <section className="billing-history"><div><h2>Purchase history</h2><p>Payment status is refreshed after PayPal verification.</p></div>{purchases.length ? <div className="activity-list">{purchases.map((purchase) => <div key={purchase.id}><div><strong>{purchase.credit_packages?.name ?? 'Credit package'} · {purchase.credit_amount.toLocaleString()} credits</strong><small>{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' }).format(new Date(purchase.created_at))}</small></div><span>{purchase.status}</span></div>)}</div> : <div className="data-state"><CreditCard size={18} /><div><strong>No purchases yet</strong><p>Completed and pending credit purchases will appear here.</p></div></div>}</section></>}
   </div></Shell>

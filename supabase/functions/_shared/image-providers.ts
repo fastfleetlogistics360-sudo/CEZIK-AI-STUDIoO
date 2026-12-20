@@ -1,3 +1,5 @@
+import { InferenceClient } from 'npm:@huggingface/inference'
+
 export type ImageSize = '1024x1024' | '1536x1024' | '1024x1536'
 
 export type ImageGenerationRequest = {
@@ -10,8 +12,8 @@ export type ImageGenerationRequest = {
 
 export type ImageGenerationResult = {
   bytes: Uint8Array
-  contentType: 'image/png'
-  extension: 'png'
+  contentType: 'image/png' | 'image/jpeg'
+  extension: 'png' | 'jpg'
   provider: string
   model: string
   metadata: Record<string, unknown>
@@ -63,16 +65,56 @@ class OpenAIImageProvider implements ImageGenerationProvider {
   }
 }
 
+const dimensions: Record<ImageSize, { width: number; height: number }> = {
+  '1024x1024': { width: 1024, height: 1024 },
+  '1536x1024': { width: 1536, height: 1024 },
+  '1024x1536': { width: 1024, height: 1536 },
+}
+
+class HuggingFaceImageProvider implements ImageGenerationProvider {
+  readonly id = 'huggingface:inference-providers'
+
+  constructor(private readonly token: string, private readonly model: string) {}
+
+  async generate(request: ImageGenerationRequest): Promise<ImageGenerationResult> {
+    const { width, height } = dimensions[request.size]
+    // FLUX.1-schnell is served by fal through Hugging Face Inference
+    // Providers. The SDK selects that provider's supported task endpoint.
+    const client = new InferenceClient(this.token)
+    const image = await client.textToImage({
+      provider: 'fal-ai', model: this.model, inputs: request.prompt,
+      parameters: { width, height },
+    })
+    const contentType = image.type.split(';')[0].toLowerCase()
+    if (contentType !== 'image/png' && contentType !== 'image/jpeg') {
+      throw new Error('The Hugging Face image provider returned an unsupported image format.')
+    }
+    const bytes = new Uint8Array(await image.arrayBuffer())
+    if (!bytes.length) throw new Error('The Hugging Face image provider returned no image.')
+    return {
+      bytes,
+      contentType,
+      extension: contentType === 'image/png' ? 'png' : 'jpg',
+      provider: 'huggingface',
+      model: this.model,
+      metadata: { provider: 'huggingface', model: this.model, size: request.size, output_format: contentType },
+    }
+  }
+}
+
 /**
  * Maps a server-side provider id to a CEZIK-owned contract. New vendors or a
  * self-hosted adapter are added here; callers never consume vendor payloads.
  */
 export function resolveImageGenerationProvider(
   providerId: string,
-  secrets: { openAiApiKey?: string },
+  secrets: { openAiApiKey?: string; huggingFaceToken?: string; huggingFaceImageModel?: string },
 ): ImageGenerationProvider | null {
   if (providerId === 'openai:gpt-image-1' && secrets.openAiApiKey) {
     return new OpenAIImageProvider(secrets.openAiApiKey)
+  }
+  if (providerId === 'huggingface:inference-providers' && secrets.huggingFaceToken && secrets.huggingFaceImageModel) {
+    return new HuggingFaceImageProvider(secrets.huggingFaceToken, secrets.huggingFaceImageModel)
   }
   return null
 }

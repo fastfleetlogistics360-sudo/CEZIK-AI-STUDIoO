@@ -59,6 +59,31 @@ where slug = 'image-generation';
 
 The price is database-controlled (`credit_cost`, seeded as 10), not client-controlled. Change it in `ai_activities` if required. A successful run atomically reserves/deducts the configured credits, writes the image to the private `cezik-creations` bucket as `<user-id>/<job-id>/image.png`, records the generalized `ai_jobs` and `creations` history, and returns a user-scoped signed URL. Provider or storage failures call `fail_ai_job`, which refunds the charge.
 
+### Hugging Face image proof of concept
+
+Hugging Face Inference Providers can be used as an image-only, limited-volume
+alternative while validating the flow. Create a fine-grained Hugging Face token
+with **Make calls to Inference Providers** permission, then set only Edge
+Function secrets (never Vite/browser variables):
+
+```bash
+supabase secrets set HUGGING_FACE_TOKEN=hf_... HUGGING_FACE_IMAGE_MODEL=black-forest-labs/FLUX.1-schnell
+```
+
+Deploy `process-ai-job`, then select the provider through SQL or an admin-only
+workflow:
+
+```sql
+update public.ai_activities
+set provider = 'huggingface:inference-providers', enabled = true
+where slug = 'image-generation';
+```
+
+This adapter requests PNG output and supports the existing three CEZIK image
+sizes. Hugging Face's free allowance is for evaluation only; do not enable
+paid credit sales against it until you have confirmed model availability,
+license, output quality, and current provider pricing.
+
 ## Payments
 
 When a payment provider is chosen, create a pending `payments` row first. Only its verified webhook may call `confirm_credit_payment`; that procedure marks the row successful and credits the package amount atomically. Never grant browser write access to `payments`, `credit_wallets`, or `credit_transactions`.
@@ -110,6 +135,7 @@ Apply both new migrations before deploying the code:
 ```bash
 supabase db push
 supabase functions deploy create-paypal-premium-subscription
+supabase functions deploy sync-paypal-premium-subscription
 supabase functions deploy billing-webhook
 supabase functions deploy process-ai-job
 ```
@@ -141,3 +167,8 @@ The webhook still verifies every notification with PayPal before changing any
 subscription, credit, or entitlement state. The application remains
 **Sandbox-only** until the PayPal live-environment rollout is deliberately
 implemented and reviewed; do not point live credentials at this code yet.
+
+When a customer returns from PayPal, the app calls
+`sync-paypal-premium-subscription` to display the current verified PayPal
+status and grant the first allowance without waiting for webhook delivery. The
+signed webhook remains required for renewals and background status updates.

@@ -104,7 +104,10 @@ Deno.serve(async (request) => {
         status, current_period_end: periodEnd, provider_metadata: { paypal_status: verifiedSubscription.status },
       }).eq('id', localSubscription.id)
       if (status === 'active' && (event.event_type === 'BILLING.SUBSCRIPTION.ACTIVATED' || event.event_type === 'PAYMENT.SALE.COMPLETED')) {
-        const periodKey = verifiedSubscription.billing_info?.last_payment?.time ?? verifiedSubscription.billing_info?.next_billing_time ?? event.id
+        // The return reconciliation endpoint uses the same period end key.
+        // Keeping this stable prevents a return and its later webhook from
+        // granting the same allowance twice.
+        const periodKey = verifiedSubscription.billing_info?.next_billing_time ?? verifiedSubscription.billing_info?.last_payment?.time ?? event.id
         const { error: allowanceError } = await admin.rpc('grant_subscription_allowance', { p_provider_subscription_id: providerSubscriptionId, p_period_key: periodKey })
         if (allowanceError) throw new Error('Could not grant Premium allowance')
       }

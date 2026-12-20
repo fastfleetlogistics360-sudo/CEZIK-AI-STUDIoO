@@ -11,7 +11,7 @@ const dimensions: Record<ImageSize, readonly [number, number]> = {
  * the provider PNG in memory (rather than uploading it first) prevents a
  * clean original from being exposed by CEZIK's own delivery path.
  */
-export function makeWatermarkedImageAsset(bytes: Uint8Array, contentType: 'image/png', size: ImageSize) {
+export function makeWatermarkedImageAsset(bytes: Uint8Array, contentType: 'image/png' | 'image/jpeg', size: ImageSize) {
   const [width, height] = dimensions[size]
   const source = `data:${contentType};base64,${toBase64(bytes)}`
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}">

@@ -13,7 +13,13 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
+      // Ask the browser for the latest worker on every navigation and take
+      // control as soon as it is installed. This prevents an old app shell
+      // from surviving after a normal production deploy.
       workbox: {
+        clientsClaim: true,
+        skipWaiting: true,
+        cleanupOutdatedCaches: true,
         // The background-removal runtime is fetched only after its tool is opened.
         globIgnores: ['**/transformers.web-*.js'],
       },

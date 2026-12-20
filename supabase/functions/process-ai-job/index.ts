@@ -48,7 +48,11 @@ Deno.serve(async (request) => {
   if (!claimedJobs?.length) return json({ job: { ...job, status: 'processing' }, message: 'Job is already being processed' }, 202)
 
   const apiKey = Deno.env.get('OPENAI_API_KEY')
-  const imageProvider = resolveImageGenerationProvider(job.provider, { openAiApiKey: apiKey })
+  const imageProvider = resolveImageGenerationProvider(job.provider, {
+    openAiApiKey: apiKey,
+    huggingFaceToken: Deno.env.get('HUGGING_FACE_TOKEN'),
+    huggingFaceImageModel: Deno.env.get('HUGGING_FACE_IMAGE_MODEL'),
+  })
   if (job.ai_activities?.slug !== 'image-generation' || !imageProvider) {
     await admin.rpc('fail_ai_job', {
       p_job_id: job.id,
