@@ -103,11 +103,16 @@ Deno.serve(async (request) => {
     if (completionError) throw new Error('The generated image could not be recorded.')
     return json({ job: { ...job, status: 'completed' }, creation })
   } catch (error) {
+    // The browser never sees secrets, but it does need the provider's safe
+    // response (for example, an invalid model, exhausted allowance, or an
+    // unauthorized token) to make a failed generation actionable. The full
+    // text remains persisted on the private job record as well.
+    const message = error instanceof Error ? error.message : 'Image generation failed.'
     await admin.rpc('fail_ai_job', {
       p_job_id: job.id,
-      p_error_message: error instanceof Error ? error.message : 'Image generation failed.',
+      p_error_message: message,
       p_refund: true,
     })
-    return json({ error: 'Image generation failed. Your credits were refunded.' }, 502)
+    return json({ error: message, jobId: job.id }, 502)
   }
 })
