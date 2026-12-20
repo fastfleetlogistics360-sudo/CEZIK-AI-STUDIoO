@@ -5,7 +5,8 @@ import {
   ArrowRight, CheckCircle2, ChevronDown, Clapperboard, Clock3, Command, Copy, Eye, EyeOff,
   Download, Eraser, FileImage, FileVideo, FolderOpen, Image, LayoutDashboard, Maximize2, Minimize2,
   CreditCard, History, LoaderCircle, LockKeyhole, LogOut, Mail, MoreHorizontal, PanelLeftClose, Play, Plus, RefreshCw, Search, Settings,
-  ShieldCheck, SlidersHorizontal, Sparkles, Upload, UserRound, Video, WandSparkles, X, Zap, Menu
+  ShieldCheck, SlidersHorizontal, Sparkles, Upload, UserRound, Video, WandSparkles, X, Zap, Menu,
+  Sun, Moon, Scissors, Crop, Type, Volume2, VolumeX, RotateCcw, MonitorPlay, Download as DownloadIcon
 } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 import { isActivityAvailable, loadStudioData, type Creation, type CreditPackage, type StudioData } from './lib/cezik'
@@ -18,9 +19,25 @@ import './native-image-tools.css'
 import './product.css'
 import './refinement.css'
 import './tool-refinement.css'
+import './video-editor.css'
 
 type Page = 'welcome' | 'auth' | 'home' | 'projects' | 'billing' | 'account' | 'settings' | 'generate' | 'image' | 'editor' | 'background-remover' | 'image-compressor' | 'image-resizer' | 'image-converter'
 type AuthMode = 'signin' | 'signup' | 'reset' | 'update-password'
+type Theme = 'dark' | 'light'
+
+const ThemeContext = createContext<{ theme: Theme; toggleTheme: () => void } | null>(null)
+
+function ThemeProvider({ children }: { children: ReactNode }) {
+  const [theme, setTheme] = useState<Theme>(() => localStorage.getItem('cezik-theme') === 'light' ? 'light' : 'dark')
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    localStorage.setItem('cezik-theme', theme)
+  }, [theme])
+  const value = useMemo(() => ({ theme, toggleTheme: () => setTheme((current) => current === 'dark' ? 'light' : 'dark') }), [theme])
+  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>
+}
+
+function useTheme() { return useContext(ThemeContext) }
 
 const pagePaths: Record<Page, string> = {
   welcome: '/', auth: '/auth', home: '/dashboard', projects: '/projects', billing: '/billing', account: '/account', settings: '/settings',
@@ -254,10 +271,14 @@ function Button({ children, variant = 'primary', onClick, className = '', disabl
 
 function TopBar({ onPage, title, compact = false, onOpenMobileNav, mobileNavOpen = false }: { onPage: (p: Page) => void; title?: string; compact?: boolean; onOpenMobileNav?: () => void; mobileNavOpen?: boolean }) {
   const account = useAccount()
+  const theme = useTheme()
   return <header className={`topbar ${compact ? 'compact' : ''}`}>
     <div className="mobile-logo"><button className="mobile-menu-button" onClick={onOpenMobileNav} aria-label="Open navigation" aria-expanded={mobileNavOpen}><Menu size={19} /></button><Logo /></div>
     {title && <div className="page-title">{title}</div>}
     <div className="top-actions">
+      <button className="theme-toggle" onClick={theme?.toggleTheme} aria-label={`Switch to ${theme?.theme === 'dark' ? 'light' : 'dark'} mode`} title={`Switch to ${theme?.theme === 'dark' ? 'light' : 'dark'} mode`}>
+        {theme?.theme === 'dark' ? <Sun size={17} /> : <Moon size={17} />}
+      </button>
       <button className="profile" onClick={() => onPage('account')} aria-label="Open account"><span>{account?.initials ?? 'CE'}</span><ChevronDown size={15} /></button>
       {!compact && <Button onClick={() => onPage('image')}><Plus size={17} /> Create</Button>}
     </div>
@@ -781,7 +802,83 @@ function friendlyAuthError(error: unknown) {
 }
 
 function Editor({ onPage }: { onPage: (p: Page) => void }) {
-  return <Shell page="editor" onPage={onPage} title="AI Video Editor"><div className="content upcoming-page"><Clapperboard size={28} /><span className="overline">COMING SOON</span><h1>AI video editing is not available yet.</h1><p>The prior editor screen was a visual prototype with no project, media, export, or AI-editing backend. It has been replaced with this honest availability state until those services are connected.</p><div><Button onClick={() => onPage('projects')}>View creations</Button><Button variant="ghost" onClick={() => onPage('generate')}>Try video generation</Button></div></div></Shell>
+  const [mode, setMode] = useState<'manual' | 'ai'>('manual')
+  const [videoUrl, setVideoUrl] = useState<string | null>(null)
+  const [fileName, setFileName] = useState('Untitled edit')
+  const [duration, setDuration] = useState(0)
+  const [trimStart, setTrimStart] = useState(0)
+  const [trimEnd, setTrimEnd] = useState(0)
+  const [playhead, setPlayhead] = useState(0)
+  const [playing, setPlaying] = useState(false)
+  const [speed, setSpeed] = useState(1)
+  const [muted, setMuted] = useState(false)
+  const [caption, setCaption] = useState('')
+  const [aspect, setAspect] = useState<'16 / 9' | '1 / 1' | '9 / 16'>('16 / 9')
+  const [message, setMessage] = useState<string | null>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+
+  useEffect(() => () => { if (videoUrl) URL.revokeObjectURL(videoUrl) }, [videoUrl])
+  const chooseVideo = (file?: File) => {
+    if (!file) return
+    if (!file.type.startsWith('video/')) { setMessage('Choose a video file to begin editing.'); return }
+    if (videoUrl) URL.revokeObjectURL(videoUrl)
+    setVideoUrl(URL.createObjectURL(file)); setFileName(file.name.replace(/\.[^.]+$/, '')); setMessage(null)
+    setDuration(0); setTrimStart(0); setTrimEnd(0); setPlayhead(0)
+  }
+  const metadataLoaded = () => {
+    const video = videoRef.current
+    if (!video) return
+    setDuration(video.duration); setTrimEnd(video.duration)
+  }
+  const seek = (next: number) => {
+    const video = videoRef.current
+    if (video) video.currentTime = next
+    setPlayhead(next)
+  }
+  const togglePlayback = async () => {
+    const video = videoRef.current
+    if (!video) return
+    if (video.paused) {
+      if (video.currentTime < trimStart || video.currentTime >= trimEnd) video.currentTime = trimStart
+      video.playbackRate = speed
+      await video.play().catch(() => setMessage('Your browser could not play this video.'))
+    } else video.pause()
+  }
+  const downloadSource = () => {
+    if (!videoUrl) return
+    const link = document.createElement('a'); link.href = videoUrl; link.download = `${fileName || 'cezik-video'}.mp4`; link.click()
+  }
+  const onTimeUpdate = () => {
+    const video = videoRef.current
+    if (!video) return
+    if (trimEnd && video.currentTime >= trimEnd) { video.pause(); video.currentTime = trimStart }
+    setPlayhead(video.currentTime)
+  }
+  const formatTime = (seconds: number) => `${Math.floor(seconds / 60).toString().padStart(2, '0')}:${Math.floor(seconds % 60).toString().padStart(2, '0')}`
+
+  return <Shell page="editor" onPage={onPage} title="Video editor"><div className="video-editor content">
+    <section className="editor-page-head"><div><span className="overline"><Clapperboard size={13} /> CEZIK VIDEO STUDIO</span><h1>Edit with precision. <i>Create without friction.</i></h1><p>Make fast, private edits in your browser, then bring in AI when the creative tools launch.</p></div></section>
+    <div className="editor-mode-toggle" role="tablist" aria-label="Editing mode"><button role="tab" aria-selected={mode === 'manual'} className={mode === 'manual' ? 'selected' : ''} onClick={() => setMode('manual')}><Scissors size={16} /> Manual editing <span>Free</span></button><button role="tab" aria-selected={mode === 'ai'} className={mode === 'ai' ? 'selected' : ''} onClick={() => setMode('ai')}><Sparkles size={16} /> AI video editing <span>Coming soon</span></button></div>
+    {mode === 'ai' ? <section className="ai-editor-coming"><span><Sparkles size={24} /></span><div><small>CEZIK AI EDIT</small><h2>AI video editing is on its way.</h2><p>Object changes, generative B-roll, scene restyling, audio cleanup, and intelligent extensions will be paid, credit-backed tools. Manual editing remains free.</p><Button variant="ghost" onClick={() => setMode('manual')}>Use manual editor <ArrowRight size={15} /></Button></div></section> : <section className="manual-editor">
+      <div className="editor-stage">
+        <div className={`editor-preview ratio-${aspect.replaceAll(' / ', '-')}`}>
+          {videoUrl ? <video ref={videoRef} src={videoUrl} muted={muted} onLoadedMetadata={metadataLoaded} onTimeUpdate={onTimeUpdate} onPlay={() => setPlaying(true)} onPause={() => setPlaying(false)} playsInline /> : <label className="video-dropzone"><input type="file" accept="video/*" onChange={(event) => chooseVideo(event.target.files?.[0])} /><Upload size={25} /><strong>Drop in a video</strong><span>or choose a file from this device</span><small>Private, browser-based editing · MP4, MOV, WebM</small></label>}
+          {videoUrl && caption && <span className="video-caption-preview">{caption}</span>}
+          {videoUrl && <button className="preview-play" onClick={() => void togglePlayback()} aria-label={playing ? 'Pause video' : 'Play video'}>{playing ? <span className="pause" /> : <Play size={20} fill="currentColor" />}</button>}
+        </div>
+        <div className="editor-transport"><button onClick={() => seek(trimStart)} aria-label="Back to clip start"><RotateCcw size={16} /></button><button onClick={() => void togglePlayback()} disabled={!videoUrl}>{playing ? <span className="pause dark" /> : <Play size={17} fill="currentColor" />}</button><span>{formatTime(playhead)} <i>/</i> {formatTime(trimEnd || duration)}</span><input aria-label="Playback position" type="range" min={trimStart} max={trimEnd || duration || 1} step="0.01" value={Math.min(playhead, trimEnd || duration || 0)} onChange={(event) => seek(Number(event.target.value))} disabled={!videoUrl} /><button onClick={() => setMuted(!muted)} disabled={!videoUrl}>{muted ? <VolumeX size={16} /> : <Volume2 size={16} />}</button></div>
+      </div>
+      <aside className="manual-controls"><div className="editor-file-title"><span><MonitorPlay size={16} /></span><div><strong>{fileName}</strong><small>{videoUrl ? `${formatTime(trimEnd - trimStart)} selected` : 'No media selected'}</small></div></div>
+        <div className="manual-control"><label><Scissors size={14} /> Trim clip</label><div className="trim-values"><span>Start {formatTime(trimStart)}</span><span>End {formatTime(trimEnd || duration)}</span></div><input type="range" min="0" max={Math.max(0, (trimEnd || duration) - 0.1)} step="0.1" value={trimStart} disabled={!duration} onChange={(event) => { const value = Number(event.target.value); setTrimStart(value); if (playhead < value) seek(value) }} /><input type="range" min={trimStart + 0.1} max={duration || 1} step="0.1" value={trimEnd || 0} disabled={!duration} onChange={(event) => { const value = Number(event.target.value); setTrimEnd(value); if (playhead > value) seek(value) }} /></div>
+        <div className="manual-control"><label><Crop size={14} /> Canvas</label><div className="editor-pills">{(['16 / 9', '1 / 1', '9 / 16'] as const).map((value) => <button key={value} className={aspect === value ? 'selected' : ''} onClick={() => setAspect(value)}>{value}</button>)}</div></div>
+        <div className="manual-control"><label><Type size={14} /> On-screen title</label><input className="caption-input" maxLength={80} value={caption} placeholder="Add a title to preview" onChange={(event) => setCaption(event.target.value)} /></div>
+        <div className="manual-control"><label><SlidersHorizontal size={14} /> Playback speed</label><div className="editor-pills">{[0.5, 1, 1.25, 1.5, 2].map((value) => <button key={value} className={speed === value ? 'selected' : ''} onClick={() => { setSpeed(value); if (videoRef.current) videoRef.current.playbackRate = value }}>{value}×</button>)}</div></div>
+        <Button className="editor-export" onClick={downloadSource} disabled={!videoUrl}><DownloadIcon size={16} /> Download original <span>Free</span></Button>
+      </aside>
+    </section>}
+    {message && <div className="editor-message"><X size={15} /> {message}</div>}
+    {mode === 'manual' && <p className="editor-privacy-note"><LockKeyhole size={14} /> Your media stays on this device while you edit. Manual controls are free; cloud AI editing will always show its credit cost before you run it.</p>}
+  </div></Shell>
 }
 
 function AuthScreen({ mode, onModeChange, onBack, onSuccess }: { mode: AuthMode; onModeChange: (mode: AuthMode) => void; onBack: () => void; onSuccess: () => void }) {
@@ -1038,4 +1135,4 @@ function App() {
   return <StudioContext.Provider value={studio}><AccountContext.Provider value={{ displayName, email, initials: displayInitials(displayName, email), signOut }}><SeoMetadata page={page} />{screen}</AccountContext.Provider></StudioContext.Provider>
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(<ThemeProvider><App /></ThemeProvider>)
