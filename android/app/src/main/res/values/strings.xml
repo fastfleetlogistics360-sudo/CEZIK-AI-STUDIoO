@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">CEZIK AI Studio</string>
+    <string name="title_activity_main">CEZIK AI Studio</string>
+    <string name="package_name">com.cezikai.studio</string>
+    <string name="custom_url_scheme">com.cezikai.studio</string>
+</resources>
